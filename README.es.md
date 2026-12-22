@@ -1,83 +1,73 @@
-# Herdr Voice
+# Herdr Voice 3.0
 
 [English](README.md) · Español
 
-Dictado local para [Herdr App](https://github.com/herdrdev/herdr-app), con [Voxtype](https://voxtype.io/). Pulsa **Dictar**, habla y pulsa **Detener**. El resultado se pega para revisarlo: **el plugin nunca pulsa Enter**.
+Dictado local para Herdr App en Linux. Pulsa **Dictar**, espera a que aparezca el contador, habla y pulsa **Detener**. El texto se pega para revisarlo sin enviar Enter. El botón **×** cancela antes de que empiece la entrega.
 
-## Qué incluye
+## Configurar desde ⋯
 
-- Contador de grabación, límite de cinco minutos y aviso cuando quedan 30 segundos. Al llegar al límite se transcribe lo capturado.
-- Cancelación durante grabación, transcripción o preparación del pegado. Una cancelación aceptada antes de entregar el texto impide un pegado tardío; no deshace texto ya entregado.
-- Estados de grabación, transcripción, entrega, cancelación y aplicación de ajustes. No muestra porcentajes de progreso ficticios.
-- Recuperación del último texto: **Copiar**, **Reintentar pegado**, **Copiar sin reglas** y **Borrar**, desde el menú **⋯**.
-- Vocabulario de contexto y reglas explícitas de corrección, editables desde ese menú.
-- Detección de voz Silero para no transcribir grabaciones silenciosas.
+| Pestaña | Qué puedes hacer |
+|---|---|
+| Dictado | Selecciona Natural, Código, Prompt o Documentos. Durante la grabación nativa muestra el nivel y la transcripción provisional de los últimos segundos. |
+| Historial | Compara el original con el resultado, copia, vuelve a aplicar ajustes, reintenta el pegado o borra un dictado. Para enseñar una corrección, escribe el error y su reemplazo, prueba la regla sobre el original y confirma el guardado. |
+| Diccionarios | Edita términos comunes o de Odoo, Venezuela, Infraestructura y Clientes. Elige un perfil predeterminado o pulsa **Vincular al espacio** antes de guardar para asignarlo solo al espacio activo. |
+| Ajustes | Selecciona motor, idioma e historial. Con Rust puedes elegir modelo, aceleración Vulkan y vista previa. El nombre de modelo de Ollama se deja vacío para desactivar IA. |
 
-El pegado se dirige al terminal original por la conexión nativa de herdr-core. Solo se intenta si siguen coincidiendo espacio, pestaña, panel y terminal. Si cambias de panel, el terminal es remoto o no admite pegado entre corchetes, el resultado queda en el portapapeles. El reintento necesita el panel original. No utiliza `hc send`, que enviaría Enter.
+Pulsa **Guardar ajustes** después de modificar opciones. Los cambios de vocabulario común e idioma reinician Voxtype cuando está libre. El resto se aplica en el controlador.
 
-## Requisitos
+### Formato por voz
 
-Linux/Wayland, Python 3.11 o posterior, `wl-copy`, `notify-send`, servicios de usuario systemd y Herdr App abierto, con `hc` disponible. Voxtype 1.1.1 se ha probado con Whisper local. Herdr TUI es otro producto y no es compatible.
+En Natural y Código, activa **Saltos por voz** para usar «dictado nueva línea» y «dictado nuevo párrafo». El prefijo permite hablar de «una nueva línea de producción» literalmente. También se admiten «dictation new line» y «dictation new paragraph».
 
-Voxtype debe estar instalado, tener un modelo descargado y su servicio `voxtype` activo. Para español se necesita un modelo multilingüe. El instalador conserva tu modelo y ejecutable: no instala Voxtype ni cambia CPU/Vulkan. Sí descarga el pequeño modelo Silero VAD cuando hace falta. Se requiere `XDG_RUNTIME_DIR` y un diseño de Herdr con bloque `status`.
+En Documentos y Prompt se activan los saltos, «dictado título», «dictado viñeta», «dictado coma», «dictado punto» y «dictado dos puntos». Prompt añade «dictado objetivo», «dictado contexto» y «dictado requisitos». Por ejemplo, «dictado objetivo revisar Odoo dictado requisitos validar IVA dictado viñeta ejecutar pruebas» crea dos secciones y una lista.
 
-## Instalar, comprobar y actualizar
+En Código se desactiva la capitalización automática. Se mantienen las reglas explícitas. El controlador protege bloques entre acentos graves, URL, rutas y comandos comunes como `python -m pip` o `systemctl restart odoo`. Revisa los comandos antes de ejecutarlos. Se aplica una pasada, con prioridad a la frase más larga y luego a las reglas explícitas.
 
-```sh
-python3 install.py --check
-python3 install.py --ui-language es --speech-language es
-```
+## Audio y privacidad
 
-Para actualizar una instalación administrada:
+- El motor Rust captura mediante CPAL. Usa 16 kHz mono, Silero VAD, Whisper.cpp local y cinco minutos de audio efectivo. **Ⅱ** libera el micrófono al pausar y **▶** continúa. El aviso llega cuando quedan 30 segundos.
+- La vista previa usa Small a partir de los cinco segundos, con ventanas de hasta doce segundos. Puede tardar en aparecer. Al detener se descartan los parciales y se procesa la grabación completa con el modelo elegido. Si falla el proceso Vulkan, se reintenta en CPU.
+- Voxtype es la alternativa seleccionable y el valor inicial en instalaciones nuevas. Usa su propio servicio y modelo. La pausa, el medidor, la vista previa y el contexto acústico por espacio requieren Rust. La capitalización y las reglas funcionan con ambos.
+- Solo se pega en el espacio, pestaña, panel y terminal local originales con pegado entre corchetes. Si el destino cambia o falla, revisa el portapapeles y el historial. Nunca se usa `hc send`.
+- El directorio privado `$XDG_RUNTIME_DIR/herdr-voice` conserva hasta diez originales y resultados. Al elegir **Solo último** se eliminan los anteriores. Borrar no limpia el portapapeles externo. El plugin no guarda archivos de audio. Las reglas confirmadas sí son persistentes.
+- La IA es opcional. Requiere curl, Ollama en 127.0.0.1:11434 y un modelo de texto instalado localmente. Solo **Sugerir con IA local** envía el resultado seleccionado a Ollama. Puedes copiar la propuesta o descartarla. No se descargan modelos de IA ni se sustituyen los originales.
 
-```sh
-python3 install.py --upgrade
-```
+## Compilar, instalar y revertir
 
-La actualización conserva preferencias y modificaciones externas de idioma, contexto y VAD. Se exige mantener el contrato de entrega del plugin: sin envío automático, streaming ni postprocesamiento externo. Los archivos administrados modificados manualmente se detectan antes de sobrescribirlos; guarda tus cambios aparte antes de actualizar. Los cambios del diseño se conservan y solo se adapta el espacio del control.
+Se requiere Herdr App abierto con bloque status, hc, systemd de usuario, wl-copy, notify-send y Voxtype configurado y libre. Se probó Voxtype 1.1.1. Ubica ggml-large-v3-turbo.bin, ggml-small.bin y ggml-silero-vad.bin en `~/.local/share/voxtype/models/`. En equipos sin Small desactiva la vista previa.
 
-Para migrar la versión antigua:
-
-```sh
-python3 install.py --upgrade --ui-language es --speech-language es \
-  --legacy-config-backup /ruta/al/config.toml/anterior/al/plugin
-```
-
-El respaldo debe ser realmente anterior a la instalación antigua. Si no existe, se puede migrar sin ese argumento, pero se bloquea la desinstalación destructiva hasta aportar un respaldo: no se inventa la configuración original ni se restaura un hook que apunte a un script eliminado.
-
-El instalador valida antes de cambiar archivos, respalda cada archivo tocado y revierte si falla la actualización o el arranque. No instala ni actualiza durante un dictado activo. Preferencias, manifiesto y respaldos privados están en `~/.config/herdr-voice/` o el equivalente de `XDG_CONFIG_HOME`. Respeta `HERDR_APP_HOME`.
-
-## Reducir errores
-
-Mantén el idioma correcto y usa un micrófono cercano, con poco ruido. En **⋯**, edita el vocabulario, separado por comas. Se incluyen inicialmente Odoo, PostgreSQL, Python, Mercantil, EcoFlow, Herdr, Voxtype, Claude y Codex. El contexto orienta a Whisper; no lo entrena y no garantiza que reconozca cada palabra.
-
-Añade reglas únicamente para errores repetidos que hayas comprobado. Cada regla muestra el texto reconocido y su corrección. Las reglas respetan palabras completas, ignoran mayúsculas y se aplican en una sola pasada; una sustitución no dispara otra. No se incluyen reglas ambiguas por defecto. **Copiar sin reglas** recupera el resultado anterior a las reglas del plugin, no un audio ni una nueva transcripción.
-
-Guardar ajustes se ejecuta en segundo plano con respaldo y reversión; mientras se aplican no se inicia otra grabación. No se añade otro modelo de IA ni se reescriben tus instrucciones. El reconocimiento sigue pudiendo equivocarse: revisa antes de enviar.
-
-## Privacidad y recuperación
-
-Se conserva solamente el último resultado, con su versión anterior a las reglas, en `XDG_RUNTIME_DIR/herdr-voice` (directorio 0700, archivos 0600). Dura hasta borrarlo, sustituirlo o terminar la sesión de usuario. Empezar o cancelar otra grabación no borra el último resultado válido. No hay historial persistente ni se guarda audio.
-
-Los textos pasan por el portapapeles; **Borrar** elimina la copia de recuperación del plugin, no el portapapeles ni historiales de aplicaciones externas. Los fallos de entrega conservan el resultado para reintentar.
-
-Voxtype normalmente registra transcripciones a nivel INFO. La instalación añade un override systemd propio con `RUST_LOG=warn`, conservando advertencias y errores para impedir nuevos registros INFO del texto; también desactiva notificaciones con la transcripción completa. No elimina registros anteriores. Los registros y las pruebas del plugin no deben contener dictados privados.
-
-## Desinstalar
+Para compilar usa Rust estable con Cargo, GCC y G++, CMake, make, pkg-config, libclang y cabeceras ALSA. Para Vulkan añade cabeceras y biblioteca de desarrollo Vulkan y glslc. El instalador incluye el mod en el binario. Recompila también después de cambiar JavaScript.
 
 ```sh
-python3 install.py --uninstall
+cargo build --locked --release --features vulkan
+# Primera instalación
+target/release/dictado-control install
+# En una instalación administrada v2 o v3, usa en su lugar
+target/release/dictado-control upgrade
+dictado-control check
+dictado-control diagnose
+dictado-control status
 ```
 
-Restaura el diseño anterior si el activo es `dictado`. Restaura solo ajustes que sigan teniendo el valor aplicado por el plugin y elimina archivos administrados sin modificaciones. Preserva cambios posteriores, preferencias y respaldos. No elimina Voxtype, modelos ni Vulkan. No desinstales durante un dictado.
+Omite `--features vulkan` para CPU. Con `--no-default-features` se compila solo el controlador para Voxtype. Antes de cambiar a esta variante selecciona Voxtype. El instalador conserva las preferencias, crea respaldos en `~/.config/herdr-voice/backups/` y rechaza conflictos de archivos administrados. Para migrar una versión anterior a v2 se necesita primero su manifiesto de instalación v2.
+
+```sh
+# Volver a la versión anterior. Tras una primera instalación equivale a desinstalar.
+dictado-control rollback
+# O retirar el plugin y conservar modelos, preferencias y respaldos.
+dictado-control uninstall
+```
+
+El servicio es `herdr-voice.service`. El controlador, la entrega y el instalador funcionan en Rust. Los scripts Python de v2 quedan como referencia de compatibilidad y pruebas.
 
 ## Validación
 
 ```sh
+cargo test --locked --release --features vulkan
 python3 -m unittest discover -s tests -v
 herdr-app check mods/dictado
 ```
 
-Las pruebas usan archivos temporales y dobles de los servicios, sin grabar el micrófono ni escribir en chats reales. La integración del pegado nativo se puede probar por separado con un `HC_SESSION` aislado. Tras actualizar, verifica la interfaz con `herdr-app status` y `herdr-app shot`; después prueba tu voz en Claude y Codex, incluyendo más de 60 segundos, cancelación y cambio de pestaña.
+La prueba Rust aislada de herdr-core se ejecuta por separado con HC_SESSION exclusivo cuyo nombre empiece por hvtest y HV_TEST_TERMINAL apuntando a un receptor desechable. Las pruebas Python de integración requieren el binario release y simulan servicios. No publiques historial, vocabulario privado ni grabaciones.
 
-Proyecto comunitario experimental, sin afiliación oficial con Herdr ni Voxtype. No publiques grabaciones, transcripciones privadas ni secretos de configuración en reportes.
+Para repetir la captura con voz sintética ejecuta `python3 tests/virtual_voice.py` en Linux con espeak-ng, FFmpeg, los tres modelos y el binario release. La prueba usa un dispositivo ALSA privado, un portapapeles simulado y un directorio de usuario temporal.
