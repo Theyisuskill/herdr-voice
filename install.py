@@ -318,16 +318,26 @@ def install(args):
     print('Installed Herdr Voice v2. Backups: ' + str(tx.dir))
 
 
-def update_preferences(glossary, rules):
+def update_preferences(glossary, rules, glossary_case=None, spoken_breaks=None):
     p = paths()
     manifest = load(manifest_path())
     if not manifest:
         raise RuntimeError('Installation manifest missing; run --upgrade first')
     preferences = load(p['own'] / 'preferences.json')
+    terms = list(dict.fromkeys(t.strip() for t in glossary))
+    changed_prompt = terms != preferences.get('glossary')
+    preferences.update(glossary=terms, rules=rules)
+    if glossary_case is not None:
+        preferences['glossary_case'] = glossary_case
+    if spoken_breaks is not None:
+        preferences['spoken_breaks'] = spoken_breaks
     tx = Transaction()
+    if not changed_prompt:
+        # Formatting runs locally. Leave the engine and external prompt alone.
+        tx.write(p['own'] / 'preferences.json', (json.dumps(preferences, ensure_ascii=False, indent=2) + '\n').encode())
+        return
     tx.capture(p['voxtype'])
     try:
-        preferences.update(glossary=list(dict.fromkeys(t.strip() for t in glossary)), rules=rules)
         current_prompt = get_key(config_data(), 'whisper.initial_prompt')
         if current_prompt != manifest['applied'].get('whisper.initial_prompt'):
             manifest['original']['whisper.initial_prompt'] = current_prompt
@@ -396,6 +406,8 @@ def main():
     parser.add_argument('--legacy-config-backup', help='Verified Voxtype config from before the legacy plugin installation')
     args = parser.parse_args()
     try:
+        if load(manifest_path()).get('version', 0) >= 3:
+            raise RuntimeError('Use the Rust binary: dictado-control check / upgrade / rollback / uninstall')
         if args.check:
             s = preflight()
             attach_control(copy.deepcopy(load(paths()['app'] / 'layouts' / (s['layout'] + '.json'))))

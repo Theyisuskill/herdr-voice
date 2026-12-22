@@ -18,6 +18,8 @@ MESSAGES = {
     'ready': ('Listo para dictar', 'Ready to dictate'),
     'pasted': ('Texto pegado', 'Text pasted'),
     'copied': ('Texto copiado al portapapeles', 'Text copied to clipboard'),
+    'offline': ('Herdr no responde. Texto copiado al portapapeles', 'Herdr is unavailable. Text copied to clipboard'),
+    'reprocessed': ('Texto copiado con los ajustes guardados', 'Text copied with saved settings'),
     'changed': ('El panel cambió; texto copiado al portapapeles', 'Pane changed; text copied to clipboard'),
     'cancelled': ('Dictado cancelado', 'Dictation cancelled'),
     'limit': ('Límite alcanzado; transcribiendo', 'Limit reached; transcribing'),
@@ -80,9 +82,12 @@ def locked(blocking=True):
 
 
 def prefs():
-    return read_json(config_home() / 'herdr-voice/preferences.json', {
+    options = read_json(config_home() / 'herdr-voice/preferences.json', {
         'ui_language': 'es', 'glossary': DEFAULT_TERMS, 'rules': [], 'max_duration': 300,
     })
+    options.setdefault('glossary_case', True)
+    options.setdefault('spoken_breaks', False)
+    return options
 
 
 def message(code):
@@ -138,13 +143,55 @@ def set_notice(data, code):
     save_session(data)
 
 
-def apply_rules(text, rules):
-    # Single pass: replacements cannot cascade or replace parts of other words.
-    table = {r['from'].casefold(): r['to'] for r in rules}
+BREAKS = {
+    'nueva línea': '\n', 'nueva linea': '\n', 'nuevo párrafo': '\n\n',
+    'nuevo parrafo': '\n\n', 'new line': '\n', 'new paragraph': '\n\n',
+}
+
+
+def apply_rules(text, rules, glossary=(), spoken_breaks=False):
+    # Match the original once. Longest phrase wins, explicit rules win ties.
+    terms = {term.casefold(): term for term in glossary}
+    explicit = {r['from'].casefold(): r['to'] for r in rules}
+    table = {**terms, **(BREAKS if spoken_breaks else {}), **explicit}
     if not table:
         return text
     pattern = r'(?<!\w)(?:' + '|'.join(re.escape(k) for k in sorted(table, key=len, reverse=True)) + r')(?!\w)'
-    return re.sub(pattern, lambda m: table.get(m.group().casefold(), m.group()), text, flags=re.IGNORECASE)
+    pieces = []
+    end = 0
+    for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+        literal = text[end:match.start()]
+        key = match.group().casefold()
+        replacement = table.get(key, match.group())
+        end = match.end()
+        if spoken_breaks and key in BREAKS and key not in explicit:
+            # Whisper often punctuates spoken commands as separate sentences.
+            literal = literal.rstrip(' \t,')
+            end = re.compile(r'[.,:;]?[ \t]*').match(text, end).end()
+        elif key in terms and key not in explicit:
+            # Keep paths, package names and dotted identifiers case-sensitive.
+            before = text[match.start()-1:match.start()]
+            if before in ('/', '.', '-', '@') or re.match(r'[/@-]|\.\w', text[end:end+2]):
+                replacement = match.group()
+        pieces.extend((literal, replacement))
+    pieces.append(text[end:])
+    result = ''.join(pieces)
+    return (result.strip() or text) if spoken_breaks else result
+
+
+def format_text(raw):
+    options = prefs()
+    return apply_rules(raw, options.get('rules', []),
+                       options.get('glossary', []) if options['glossary_case'] else [],
+                       options['spoken_breaks'])
+
+
+def delivery_target():
+    try:
+        return target()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        # The app can close or reload while Whisper is transcribing.
+        return None
 
 
 def deliver(last, retry=False, sid=None):
@@ -152,18 +199,21 @@ def deliver(last, retry=False, sid=None):
     connection = None
     code = 'changed'
     try:
-        current = target()
-        if retry and not same_target(last['target'], current):
+        current = delivery_target()
+        if current is None:
+            code = 'offline'
+        elif retry and not same_target(last['target'], current):
             return 'wrong_target'
-        if same_target(last['target'], current):
+        elif same_target(last['target'], current):
             code = 'copied'  # Unsupported cores safely fall back to clipboard.
             try:
                 connection = PasteConnection(last['target'].get('terminal'))
-                if not same_target(last['target'], target()):
+                current = delivery_target()
+                if current is None or not same_target(last['target'], current):
                     connection.close()
                     connection = None
-                    code = 'changed'
-            except PasteUnavailable:
+                    code = 'offline' if current is None else 'changed'
+            except (OSError, PasteUnavailable):
                 connection = None
         with locked():
             s = session()
@@ -179,7 +229,7 @@ def deliver(last, retry=False, sid=None):
                 try:
                     connection.paste(last['text'])
                     code = 'pasted'
-                except PasteUnavailable:
+                except (OSError, PasteUnavailable):
                     code = 'paste_failed'
             if sid:
                 s.update(phase='idle', valid=False, notice=code)
@@ -187,7 +237,7 @@ def deliver(last, retry=False, sid=None):
         if connection and code == 'pasted':
             try:
                 connection.flush()
-            except PasteUnavailable:
+            except (OSError, ValueError, PasteUnavailable):
                 code = 'paste_failed'
         try:
             run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=last['text'])
@@ -334,7 +384,7 @@ def worker(sid):
                     if current and current == signature:
                         raw = out.read_text().strip()
                         if raw:
-                            ready = {'id': sid, 'raw': raw, 'text': apply_rules(raw, prefs().get('rules', [])), 'target': s['target']}
+                            ready = {'id': sid, 'raw': raw, 'text': format_text(raw), 'target': s['target']}
                             s['phase'] = 'delivering'
                             save_session(s)
                     signature = current
@@ -383,10 +433,13 @@ def recover(action):
             raise RuntimeError('No hay un dictado para recuperar')
         if action == 'retry' and s.get('phase') in ACTIVE:
             raise RuntimeError(message('busy'))
-    if action in ('copy', 'copy-raw'):
+    if action in ('copy', 'copy-raw', 'copy-current'):
+        text = last['raw'] if action == 'copy-raw' else last['text']
+        if action == 'copy-current':
+            text = format_text(last['raw'])
         try:
-            run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=last['raw'] if action == 'copy-raw' else last['text'])
-            code = 'copied'
+            run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=text)
+            code = 'reprocessed' if action == 'copy-current' else 'copied'
         except (OSError, subprocess.SubprocessError):
             code = 'copy_failed'
     else:
@@ -396,7 +449,7 @@ def recover(action):
     notify(code)
 
 
-def settings(glossary, rules):
+def settings(glossary, rules, glossary_case=None, spoken_breaks=None):
     if not isinstance(glossary, list) or len(glossary) > 100 or any(not isinstance(t, str) or not t.strip() or len(t) > 80 for t in glossary):
         raise ValueError('Vocabulario inválido: máximo 100 términos de 80 caracteres')
     if sum(len(t) for t in glossary) > 1500:
@@ -415,7 +468,9 @@ def settings(glossary, rules):
             raise RuntimeError(message('busy'))
         sid = uuid.uuid4().hex
         job = runtime_dir() / ('settings-' + sid + '.json')
-        write_json(job, {'glossary': glossary, 'rules': rules})
+        options = {'glossary_case': glossary_case, 'spoken_breaks': spoken_breaks}
+        write_json(job, {'glossary': glossary, 'rules': rules,
+                         **{k: v for k, v in options.items() if v is not None}})
         s = {'id': sid, 'phase': 'updating', 'started': time.monotonic(), 'valid': True, 'notice': 'ready'}
         try:
             p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'settings-worker', sid],
@@ -441,7 +496,7 @@ def settings_worker(sid):
             installer = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(installer)
             try:
-                installer.update_preferences(data['glossary'], data['rules'])
+                installer.update_preferences(**data)
                 code = 'settings'
             except Exception:
                 code = 'settings_failed'
@@ -455,10 +510,12 @@ def settings_worker(sid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['status', 'start', 'stop', 'toggle', 'cancel', 'copy', 'copy-raw', 'retry', 'clear', 'settings', 'worker', 'settings-worker'])
+    parser.add_argument('action', choices=['status', 'start', 'stop', 'toggle', 'cancel', 'copy', 'copy-raw', 'copy-current', 'retry', 'clear', 'settings', 'worker', 'settings-worker'])
     parser.add_argument('session_id', nargs='?')
     parser.add_argument('--glossary', default='[]')
     parser.add_argument('--rules', default='[]')
+    parser.add_argument('--glossary-case', action=argparse.BooleanOptionalAction)
+    parser.add_argument('--spoken-breaks', action=argparse.BooleanOptionalAction)
     args = parser.parse_args()
     try:
         if args.action in ('worker', 'settings-worker'):
@@ -470,10 +527,10 @@ def main():
             (stop if status()['state'] in ('recording', 'starting') else start)()
         elif args.action in ('start', 'stop', 'cancel'):
             globals()[args.action]()
-        elif args.action in ('copy', 'copy-raw', 'retry', 'clear'):
+        elif args.action in ('copy', 'copy-raw', 'copy-current', 'retry', 'clear'):
             recover(args.action)
         elif args.action == 'settings':
-            settings(json.loads(args.glossary), json.loads(args.rules))
+            settings(json.loads(args.glossary), json.loads(args.rules), args.glossary_case, args.spoken_breaks)
         print(json.dumps({'ok': True, **status()}, ensure_ascii=False))
     except Exception as exc:
         # Commands and transcripts are never included in subprocess errors.

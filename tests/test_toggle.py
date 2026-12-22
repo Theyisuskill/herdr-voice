@@ -192,6 +192,62 @@ class ControllerTests(unittest.TestCase):
         rules = [{'from': 'udo', 'to': 'Odoo'}, {'from': 'Odoo', 'to': 'wrong'}, {'from': 'python', 'to': 'Python'}]
         self.assertEqual(c.apply_rules('UDO, todo y escudo. python.', rules), 'Odoo, todo y escudo. Python.')
 
+    def test_glossary_spelling_preserves_identifiers(self):
+        raw = 'odoo, POSTGRESQL y python. odoo-bin /usr/bin/python odoo.conf odoo_id x@odoo.com'
+        self.assertEqual(c.format_text(raw),
+                         'Odoo, PostgreSQL y Python. odoo-bin /usr/bin/python odoo.conf odoo_id x@odoo.com')
+        self.assertFalse(c.status()['spoken_breaks'])
+        c.write_json(c.config_home() / 'herdr-voice/preferences.json',
+                     {'glossary': ['Odoo'], 'glossary_case': False})
+        self.assertEqual(c.format_text(raw), raw)
+
+    def test_longest_phrase_and_explicit_rule_take_priority(self):
+        rules = [{'from': 'python', 'to': 'odoo'}, {'from': 'new line', 'to': 'literal'}]
+        self.assertEqual(c.apply_rules('Python y python web new line', rules,
+                                       ['Python', 'Odoo', 'Python Web'], True),
+                         'odoo y Python Web literal')
+
+    def test_spoken_breaks_are_optional_and_handle_punctuation(self):
+        raw = 'Primero, nueva línea, segundo. Nuevo parrafo. Fin.'
+        self.assertEqual(c.format_text(raw), raw)
+        self.assertEqual(c.apply_rules(raw, [], [], True), 'Primero\nsegundo.\n\nFin.')
+        self.assertEqual(c.apply_rules('A new line B new paragraph C', [], [], True), 'A\nB\n\nC')
+        self.assertEqual(c.apply_rules('Nueva línea.', [], [], True), 'Nueva línea.')
+        self.assertEqual(c.apply_rules('nuevo párrafo largo', [{'from': 'nuevo párrafo largo', 'to': 'new line'}], [], True), 'new line')
+
+    def test_copy_current_starts_from_raw_and_preserves_both_versions(self):
+        path = c.runtime_dir() / 'last.json'
+        c.write_json(path, self.last())
+        c.write_json(c.config_home() / 'herdr-voice/preferences.json',
+                     {'rules': [{'from': 'udo', 'to': 'Odoo 18'}], 'glossary': ['Python']})
+        c.recover('copy-current')
+        self.assertEqual(self.calls[-1][1]['input'], 'Odoo 18 con Python')
+        self.assertEqual(c.read_json(path), self.last())
+        self.assertNotIn('Odoo 18 con Python', json.dumps(c.status()))
+        self.connection.paste.assert_not_called()
+
+    def test_app_closes_before_or_during_attach(self):
+        for sequence in ([subprocess.TimeoutExpired('herdr-app', 10)], [self.target, ValueError()]):
+            self.setup_session(phase='delivering')
+            with patch.object(c, 'target', side_effect=sequence):
+                self.assertEqual(c.deliver(self.last(), sid=self.sid), 'offline')
+            self.assertEqual(c.read_json(c.runtime_dir() / 'last.json'), self.last())
+            self.assertEqual(self.calls[-1][1]['input'], self.last()['text'])
+            self.connection.paste.assert_not_called()
+        self.connection.close.assert_called_once()
+
+    def test_broken_paste_pipe_still_copies(self):
+        self.setup_session(phase='delivering')
+        self.connection.paste.side_effect = BrokenPipeError()
+        self.assertEqual(c.deliver(self.last(), sid=self.sid), 'paste_failed')
+        self.assertEqual(self.calls[-1][1]['input'], self.last()['text'])
+
+    def test_format_settings_reach_job(self):
+        with patch.object(c.subprocess, 'Popen', return_value=Mock(pid=os.getpid())):
+            c.settings(['Python'], [], False, True)
+        job = c.read_json(c.runtime_dir() / ('settings-' + c.session()['id'] + '.json'))
+        self.assertEqual(job, {'glossary': ['Python'], 'rules': [], 'glossary_case': False, 'spoken_breaks': True})
+
     def test_duplicate_rule_is_rejected(self):
         with self.assertRaises(ValueError):
             c.settings([], [{'from': 'UDO', 'to': 'Odoo'}, {'from': 'udo', 'to': 'other'}])

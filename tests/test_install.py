@@ -178,6 +178,22 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(old.read_text(), 'before')
         self.assertFalse(new.exists())
 
+    def test_local_format_settings_do_not_restart_or_change_external_prompt(self):
+        i.install(self.args)
+        self.config['whisper']['initial_prompt'] = 'external'
+        self.write_config()
+        pref = self.paths['own'] / 'preferences.json'
+        with patch.object(i, 'restart') as restart:
+            i.update_preferences(i.TERMS, [{'from': 'udo', 'to': 'Odoo'}], False, True)
+            restart.assert_not_called()
+        self.assertEqual(self.config['whisper']['initial_prompt'], 'external')
+        self.assertFalse(i.load(pref)['glossary_case'])
+        self.assertTrue(i.load(pref)['spoken_breaks'])
+        self.args.upgrade = True
+        i.install(self.args)
+        self.assertTrue(i.load(pref)['spoken_breaks'])
+        self.assertFalse(i.load(pref)['glossary_case'])
+
     def test_settings_failure_rolls_back_preferences_and_config(self):
         i.install(self.args)
         pref = self.paths['own'] / 'preferences.json'
